@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Throne for Blood — Free Internet for Sri Lanka</title>
+<meta name="description" content="Aether, TBlood, Scout and Freelanka: tools to find working configs and use free internet through Sri Lanka ISPs." />
+<style>
+  :root {
+    --bg1: #0f172a;
+    --bg2: #1e1b4b;
+    --accent: #6366f1;
+    --accent2: #22d3ee;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --glass: rgba(255,255,255,0.08);
+    --glass-border: rgba(255,255,255,0.18);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: 'Inter', system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    color: var(--text);
+    background: radial-gradient(1200px 800px at 20% 10%, #312e81 0%, transparent 60%),
+                radial-gradient(1000px 700px at 80% 90%, #0891b2 0%, transparent 60%),
+                linear-gradient(135deg, var(--bg1), var(--bg2));
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+  .blob {
+    position: fixed; border-radius: 50%; filter: blur(80px); opacity: 0.5; z-index: 0;
+    animation: float 12s ease-in-out infinite;
+  }
+  .blob.b1 { width: 400px; height: 400px; background: #6366f1; top: -100px; left: -100px; }
+  .blob.b2 { width: 350px; height: 350px; background: #22d3ee; bottom: -80px; right: -80px; animation-delay: 3s; }
+  @keyframes float { 0%,100%{transform:translate(0,0);} 50%{transform:translate(30px,-30px);} }
+  .container { position: relative; z-index: 1; max-width: 1180px; margin: 0 auto; padding: 24px; }
+  nav {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 16px 24px; margin-bottom: 32px;
+    background: var(--glass); border: 1px solid var(--glass-border);
+    border-radius: 16px; backdrop-filter: blur(12px);
+  }
+  .logo { font-weight: 700; font-size: 20px; background: linear-gradient(90deg,var(--accent),var(--accent2)); -webkit-background-clip:text; background-clip:text; color: transparent; }
+  .nav-links a { color: var(--text); text-decoration: none; margin-left: 20px; font-size: 14px; opacity: 0.85; }
+  .nav-links a:hover { opacity: 1; color: var(--accent2); }
+  .hero { text-align: center; padding: 40px 0 60px; }
+  .hero h1 { font-size: 48px; margin: 0 0 12px; background: linear-gradient(90deg,#fff,var(--accent2)); -webkit-background-clip:text; background-clip:text; color: transparent; }
+  .hero p { color: var(--muted); font-size: 18px; max-width: 720px; margin: 0 auto 28px; }
+  .btn { display: inline-block; padding: 12px 24px; border-radius: 12px; text-decoration: none; font-weight: 600; margin: 6px; transition: transform .2s, box-shadow .2s; }
+  .btn-primary { background: linear-gradient(135deg,var(--accent),var(--accent2)); color: #fff; box-shadow: 0 8px 24px rgba(99,102,241,.4); }
+  .btn-ghost { background: var(--glass); border: 1px solid var(--glass-border); color: var(--text); backdrop-filter: blur(8px); }
+  .btn:hover { transform: translateY(-2px); }
+  .section { margin: 60px 0; }
+  .section h2 { font-size: 32px; margin-bottom: 8px; }
+  .section .sub { color: var(--muted); margin-bottom: 28px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 20px; }
+  .card {
+    background: var(--glass); border: 1px solid var(--glass-border); border-radius: 20px;
+    padding: 24px; backdrop-filter: blur(14px); transition: transform .25s, border-color .25s;
+  }
+  .card:hover { transform: translateY(-4px); border-color: var(--accent2); }
+  .card .icon { font-size: 32px; margin-bottom: 12px; }
+  .card h3 { margin: 0 0 8px; font-size: 20px; }
+  .card p { color: var(--muted); font-size: 14px; line-height: 1.5; }
+  .card .tag { display: inline-block; font-size: 11px; padding: 4px 10px; border-radius: 999px; background: rgba(34,211,238,.15); color: var(--accent2); margin-top: 10px; }
+  .install {
+    background: var(--glass); border: 1px solid var(--glass-border); border-radius: 20px;
+    padding: 28px; backdrop-filter: blur(14px);
+  }
+  .install h3 { margin-top: 0; }
+  .steps { counter-reset: step; list-style: none; padding: 0; }
+  .steps li { counter-increment: step; margin: 12px 0; padding-left: 44px; position: relative; color: var(--muted); line-height: 1.5; }
+  .steps li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 30px; height: 30px; border-radius: 50%; background: linear-gradient(135deg,var(--accent),var(--accent2)); color: #fff; font-weight: 700; font-size: 14px; display: flex; align-items: center; justify-content: center; }
+  .code { background: rgba(0,0,0,.35); border: 1px solid var(--glass-border); border-radius: 10px; padding: 10px 14px; font-family: monospace; font-size: 13px; color: var(--accent2); margin: 8px 0; word-break: break-all; }
+  footer { text-align: center; color: var(--muted); padding: 40px 0 20px; font-size: 13px; }
+  @media (max-width: 640px) { .hero h1 { font-size: 34px; } nav { flex-direction: column; gap: 10px; } }
+</style>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+</head>
+<body>
+<div class="blob b1"></div>
+<div class="blob b2"></div>
+<div class="container">
+  <nav>
+    <div class="logo">Throne for Blood</div>
+    <div class="nav-links">
+      <a href="#projects">Projects</a>
+      <a href="#features">Features</a>
+      <a href="#install">Install</a>
+      <a href="https://github.com/sudu-mahaththaya" target="_blank">GitHub</a>
+    </div>
+  </nav>
+
+  <section class="hero">
+    <h1>Free Internet for Sri Lanka</h1>
+    <p>Find working configs, test SNI for your ISP, and run a proxy client. Four tools that work together to keep you connected.</p>
+    <a class="btn btn-primary" href="#install">Get Started</a>
+    <a class="btn btn-ghost" href="https://github.com/sudu-mahaththaya/Freelanka" target="_blank">View on GitHub</a>
+  </section>
+
+  <section id="projects" class="section">
+    <h2>The Four Projects</h2>
+    <p class="sub">Each project does one job. Use them alone or together.</p>
+    <div class="grid">
+      <div class="card">
+        <div class="icon">✨</div>
+        <h3>Aether</h3>
+        <p>A clean UI template. It is the base design used by the other apps.</p>
+        <span class="tag">UI Template</span>
+      </div>
+      <div class="card">
+        <div class="icon">🛡️</div>
+        <h3>TBlood</h3>
+        <p>A proxy client. It runs profiles and routes traffic.</p>
+        <span class="tag">Proxy Client</span>
+      </div>
+      <div class="card">
+        <div class="icon">🔍</div>
+        <h3>Scout</h3>
+        <p>Finds free configs and tests SNI for Dialog, SLT, Hutch and Airtel.</p>
+        <span class="tag">Config Finder</span>
+      </div>
+      <div class="card">
+        <div class="icon">📱</div>
+        <h3>Freelanka</h3>
+        <p>One Android app with Scout and Throne tabs. Send a working config to Throne with one tap.</p>
+        <span class="tag">Android App</span>
+      </div>
+    </div>
+  </section>
+
+  <section id="features" class="section">
+    <h2>Key Features</h2>
+    <p class="sub">Built for normal users on slow or restricted networks.</p>
+    <div class="grid">
+      <div class="card"><div class="icon">🌐</div><h3>In-app HTTP and TLS</h3><p>No curl needed. Scout fetches lists and tests SNI inside the app.</p></div>
+      <div class="card"><div class="icon">⚡</div><h3>One-tap Send</h3><p>Send a working config from Scout to Throne with one tap.</p></div>
+      <div class="card"><div class="icon">🔒</div><h3>SNI Testing</h3><p>Tests TLS handshakes for your ISP before you connect.</p></div>
+      <div class="card"><div class="icon">📊</div><h3>Live Status</h3><p>See reachability, latency and details for each config.</p></div>
+    </div>
+  </section>
+
+  <section id="install" class="section">
+    <h2>Installation Guide</h2>
+    <p class="sub">Simple steps for normal users.</p>
+
+    <div class="install">
+      <h3>Android (Freelanka)</h3>
+      <ol class="steps">
+        <li>Download the APK file from the GitHub releases page.</li>
+        <li>On your phone, allow "Install unknown apps" for your browser.</li>
+        <li>Open the downloaded APK and tap Install.</li>
+        <li>Open "Throne for Blood" and use the Scout tab to find a config.</li>
+        <li>Tap "Send to Throne", then start the proxy in the Throne tab.</li>
+      </ol>
+      <div class="code">File: throne-for-blood-android-arm64.apk</div>
+    </div>
+
+    <div style="height:20px"></div>
+
+    <div class="install">
+      <h3>Linux PC</h3>
+      <ol class="steps">
+        <li>Download the Linux build for your app (Scout, TBlood, or Aether).</li>
+        <li>Open a terminal in the download folder.</li>
+        <li>Make the file runnable: <span class="code">chmod +x ./scout-linux-x64</span></li>
+        <li>Run it: <span class="code">./scout-linux-x64</span></li>
+      </ol>
+    </div>
+
+    <div style="height:20px"></div>
+
+    <div class="install">
+      <h3>Windows PC</h3>
+      <ol class="steps">
+        <li>Download the Windows build (.exe).</li>
+        <li>Double-click the file to run it.</li>
+        <li>If Windows shows a warning, click "More info" then "Run anyway".</li>
+      </ol>
+    </div>
+  </section>
+
+  <footer>
+    Built with Blood and pkg/ui. Free to use. &copy; 2026
+  </footer>
+</div>
+</body>
+</html>
