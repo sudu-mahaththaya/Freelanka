@@ -1,0 +1,406 @@
+namespace throne_mobile
+
+@derive(Copy, Eq, Show) enum Tab { Scout, Throne }
+
+struct State {
+    tab: Tab = .Scout
+    // scout
+    scout_source: u64 = 0
+    scout_custom_url: str = ""
+    scout_url_in: str = ""
+    scout_sni_mode: scout.SniMode = .Auto
+    scout_isp: u64 = 0
+    scout_sni_in: str = ""
+    scout_cfgs: Vec<scout.Cfg>
+    scout_total: u64 = 0
+    scout_skipped: u64 = 0
+    scout_truncated: bool = false
+    scout_status: str = "No configs yet. Press Fetch."
+    scout_sel: Option<u64> = .None
+    scout_best: Option<u64> = .None
+    scout_pending_fetch: bool = false
+    scout_pending_test: bool = false
+    scout_limit: u64 = scout.DEFAULT_LIMIT
+    // throne
+    throne_profiles: Vec<throne.Profile>
+    throne_active: u64 = 0
+    throne_running: bool = false
+    throne_link_in: str = ""
+    throne_link_error: str = ""
+}
+
+fn initial_state() -> State {
+    State { scout_cfgs: Vec.new<scout.Cfg>(), throne_profiles: throne.initial_profiles() }
+}
+
+@derive(Eq, Show) enum Msg {
+    SwitchTab(Tab)
+    ScoutSetSource(u64)
+    ScoutSetUrlIn(str)
+    ScoutUseCustomUrl
+    ScoutSetSni(str)
+    ScoutSetIsp(u64)
+    ScoutSetMode(scout.SniMode)
+    ScoutSetLimit(u64)
+    ScoutFetch
+    ScoutSelect(u64)
+    ScoutTestSelected
+    ScoutSendSelected
+    ThroneSetLink(str)
+    ThroneAddFromLink
+    ThroneSetActive(u64)
+    ThroneToggleRun
+    ThroneRemove(u64)
+}
+
+// ---------- HTTP helpers ----------
+fn fetch_list(url: str) -> Result<str, str> needs { http.Client } {
+    let req = http.ClientRequest.get(url)
+        .with_timeout(http.ClientTimeout { total_ms: 15_000 })
+        .with_max_response_bytes(1_000_000)
+    let res: Result<http.ClientResponse, http.ClientError> = try { .Ok(http.Client.execute(req)?) } catch { e => .Err(e) }
+    match res {
+        .Ok(resp) => {
+            if resp.status != 200u16 { return .Err("status ${resp.status}") }
+            let body = std.text.from_utf8(resp.body) catch { Malformed { .. } => "" }
+            .Ok(body)
+        }
+        .Err(e) => { let msg = ""; e.show(mut msg); .Err(msg) }
+    }
+}
+
+fn tls_err_label(e: tls.Error) -> str {
+    match e {
+        tls.Error.Cert { .. } => "TLS ok (cert check)",
+        tls.Error.Alert { code, .. } => "TLS rejected (alert ${code})",
+        tls.Error.Protocol { .. } => "TLS rejected (protocol)",
+        tls.Error.Truncated { .. } => "TLS rejected (cut)",
+        tls.Error.Io { .. } => "TLS rejected (io)",
+        tls.Error.Disabled => "TLS disabled",
+    }
+}
+
+fn tls_probe(ip: str, port: u16, sni: str) -> (bool, str) needs { std.sys.Net, std.sys.Clock, std.sys.Random, tls.Tls } {
+    let addr = std.sys.Ipv4Addr.parse(ip) catch { std.Malformed { .. } => return (false, "Bad IP") }
+    let timeout: Option<std.os.Timespec> = Option.Some { value: std.os.Timespec { sec: 3i64, nsec: 0i64 } }
+    let fd: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.v4(addr, port), timeout) catch {
+        std.sys.IoError { .. } => return (false, "Connect failed")
+    }
+    std.sys.Net.set_nonblocking(fd, true) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Net.close(move fd) ?? ()
+            return (false, "Socket setup failed")
+        }
+    }
+    let name: tls.ServerName = tls.ServerName.parse(sni) catch { tls.BadServerName { .. } => { std.sys.Net.close(move fd) ?? (); return (false, "Bad SNI") } }
+    let cfg = tls.ClientConfig { server_name: name, roots: tls.TrustStore.new() }
+    let seed_vec = std.sys.Random.bytes(32u64) catch {
+        std.os.Errno { .. } => {
+            std.sys.Net.close(move fd) ?? ()
+            return (false, "No random")
+        }
+    }
+    let seed_bytes = std.bytes.Bytes.from_vec(move seed_vec)
+    let seed: [u8; 32] = tls.array32(seed_bytes.view_of())
+    let opened: Result<tls.io.Handshake, tls.Error> = try {
+        .Ok(tls.io.Handshake.client_manual(move cfg, move fd, seed, std.sys.Clock.wall())?)
+    } catch {
+        e => .Err(e)
+    }
+    let hs = match opened {
+        .Ok(h) => h,
+        .Err(e) => return (false, tls_err_label(e)),
+    }
+    loop (cur: tls.io.Handshake = hs, left: u64 = 500u64) {
+        let stepped: Result<tls.io.Drive, tls.Error> = try { .Ok(cur.advance()?) } catch { e => .Err(e) }
+        match stepped {
+            .Err(e) => return (false, tls_err_label(e)),
+            .Ok(d) => match d {
+                tls.io.Drive.Open { stream } => {
+                    stream.close()
+                    return (true, "TLS ok")
+                }
+                tls.io.Drive.Waiting { hs: next } => {
+                    if left == 0u64 {
+                        next.close()
+                        return (false, "Timeout")
+                    }
+                    std.sys.Clock.sleep(std.time.millis(2))
+                    continue(move next, left - 1u64)
+                }
+            }
+        }
+    }
+}
+
+// ---------- Scout helpers ----------
+fn scout_fetch(mut s: State) needs { http.Client } {
+    let url = scout.source_url(s.scout_source, s.scout_custom_url)
+    if url.len() == 0u64 {
+        s.scout_status = "Set a custom URL first."
+        return
+    }
+    let nm = scout.source_name(s.scout_source)
+    let body_res = fetch_list(url)
+    match body_res {
+        .Err(e) => { s.scout_status = e }
+        .Ok(text) => {
+            let p = scout.parse_list(text)
+            let n = p.cfgs.len()
+            let tls_n = p.tls
+            let tot = p.total
+            let skip = p.skipped
+            let trunc = p.truncated
+            s.scout_cfgs = p.cfgs
+            s.scout_total = tot
+            s.scout_skipped = skip
+            s.scout_truncated = trunc
+            s.scout_sel = .None
+            s.scout_best = .None
+            let extra = if trunc { " showing first ${n} of ${tot}" } else { "" }
+            s.scout_status = "${nm}: ${n} configs . ${tls_n} TLS . ${skip} skipped.${extra}"
+        }
+    }
+}
+
+fn scout_test_selected(mut s: State) needs { std.sys.Net, std.sys.Clock, std.sys.Random, tls.Tls } {
+    let idx = match s.scout_sel { .Some(i) => i, .None => {
+        let found = u64.MAX
+        for i in 0..s.scout_cfgs.len() {
+            if s.scout_cfgs[i].tls { found = i; break }
+        }
+        if found == u64.MAX { return }
+        found
+    } }
+    if idx >= s.scout_cfgs.len() { return }
+    let is_tls = s.scout_cfgs[idx].tls
+    if !is_tls { s.scout_status = "Selected config has no TLS."; return }
+    let host = s.scout_cfgs[idx].host.clone()
+    let port = s.scout_cfgs[idx].port
+    let sni = s.scout_cfgs[idx].sni.clone()
+    let name = s.scout_cfgs[idx].name.clone()
+    let (ok, det) = tls_probe(host, port.to_u16(), sni)
+    let cfg = s.scout_cfgs[idx]
+    cfg.state = if ok { scout.TestState.Reachable } else { scout.TestState.Failed }
+    cfg.detail = det.clone()
+    cfg.ms = 0u64
+    s.scout_cfgs[idx] = cfg
+    s.scout_status = "${name}: ${det}"
+    if ok {
+        s.scout_best = .Some(idx)
+    }
+}
+
+fn scout_send_selected(mut s: State) {
+    let idx = match s.scout_sel { .Some(i) => i, .None => u64.MAX }
+    if idx == u64.MAX || idx >= s.scout_cfgs.len() { return }
+    let link = s.scout_cfgs[idx].link.clone()
+    if link.len() == 0u64 { return }
+    let kind = s.scout_cfgs[idx].kind.clone()
+    let name = s.scout_cfgs[idx].name.clone()
+    let host = s.scout_cfgs[idx].host.clone()
+    let port = s.scout_cfgs[idx].port
+    let name_for_status = name.clone()
+    let prof = throne.Profile { kind: kind, name: name, address: "${host}:${port}", latency: 0, up: 0, down: 0, group: 0 }
+    s.throne_profiles.push(prof)
+    s.scout_status = "Sent ${name_for_status} to Throne."
+}
+
+// ---------- on ----------
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+            .SwitchTab(t) => { s.tab = t }
+            .ScoutSetSource(i) => {
+                if i < scout.SOURCE_COUNT && s.scout_source != i {
+                    s.scout_source = i
+                    s.scout_cfgs = Vec.new<scout.Cfg>()
+                    s.scout_status = "Source set to ${scout.source_name(i)}. Press Fetch."
+                }
+            }
+            .ScoutSetUrlIn(t) => { s.scout_url_in = t }
+            .ScoutUseCustomUrl => {
+                let u = s.scout_url_in.trim()
+                let okurl = u.len() > 10u64 && (u.starts_with("http://") || u.starts_with("https://"))
+                if okurl {
+                    s.scout_custom_url = u
+                    s.scout_source = scout.CUSTOM_SOURCE
+                    s.scout_cfgs = Vec.new<scout.Cfg>()
+                    s.scout_status = "Custom source set. Press Fetch."
+                }
+            }
+            .ScoutSetSni(t) => { s.scout_sni_in = t }
+            .ScoutSetIsp(i) => { if i < scout.ISP_COUNT { s.scout_isp = i } }
+            .ScoutSetMode(m) => { s.scout_sni_mode = m }
+            .ScoutSetLimit(n) => { s.scout_limit = n }
+            .ScoutFetch => { s.scout_pending_fetch = true }
+            .ScoutSelect(i) => { if i < s.scout_cfgs.len() { s.scout_sel = .Some(i) } }
+            .ScoutTestSelected => { s.scout_pending_test = true }
+            .ScoutSendSelected => { scout_send_selected(mut s) }
+            .ThroneSetLink(t) => { s.throne_link_in = t }
+            .ThroneAddFromLink => {
+                let l = s.throne_link_in.trim()
+                if l.len() > 0u64 {
+                    let prof = throne.Profile { kind: "LINK", name: "Imported", address: l, latency: 0, up: 0, down: 0, group: 0 }
+                    s.throne_profiles.push(prof)
+                    s.throne_link_in = ""
+                }
+            }
+            .ThroneSetActive(i) => { if i < s.throne_profiles.len() { s.throne_active = i } }
+            .ThroneToggleRun => { s.throne_running = if s.throne_running { false } else { true } }
+            .ThroneRemove(i) => {
+                if i < s.throne_profiles.len() {
+                    // rebuild vec without i
+                    let nv = Vec.new<throne.Profile>()
+                    for j in 0..s.throne_profiles.len() {
+                        if j != i { nv.push(s.throne_profiles[j].clone()) }
+                    }
+                    s.throne_profiles = nv
+                    if s.throne_active >= s.throne_profiles.len() && s.throne_profiles.len() > 0u64 {
+                        s.throne_active = s.throne_profiles.len() - 1u64
+                    }
+                }
+            }
+        }
+    cmds
+}
+
+// ---------- draw ----------
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let fill = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x101418u32, 1.0)) })
+    let tabst = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x1e2430u32, 1.0)), radius: 8.0, pad: ui.Insets.xy(12.0, 6.0) })
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 8.0, pad: ui.Insets.all(12.0), style: fill }) { mut v =>
+        // tab bar
+        v.row("tabs", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            let t1 = if s.tab is .Scout { "Scout *" } else { "Scout" }
+            let t2 = if s.tab is .Throne { "Throne *" } else { "Throne" }
+            v.button_styled("tscout", t1, tabst, .SwitchTab(.Scout))
+            v.button_styled("tthrone", t2, tabst, .SwitchTab(.Throne))
+        }
+        if s.tab is .Scout {
+            draw_scout(s, mut v)
+        } else {
+            draw_throne(s, mut v)
+        }
+    }
+}
+
+fn draw_scout(s: State, mut v: ui.View<Msg>) {
+    let txt = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xffffffffu32, 1.0)), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    let btn = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x3366ffu32, 1.0)), radius: 8.0, pad: ui.Insets.xy(12.0, 6.0) })
+    v.col("sc", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+        v.text("status", s.scout_status, txt)
+        v.row("srcrow", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            for i in 0..scout.SOURCE_COUNT {
+                let nm = scout.source_name(i)
+                v.button_styled("src${i}", nm, btn, .ScoutSetSource(i))
+            }
+        }
+        v.row("fetchrow", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            v.button_styled("fetch", "Fetch", btn, .ScoutFetch)
+            v.button_styled("test", "Test selected", btn, .ScoutTestSelected)
+            v.button_styled("send", "Send to Throne", btn, .ScoutSendSelected)
+        }
+        // list
+        v.scroll("list", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            for i in 0..s.scout_cfgs.len() {
+                let c = s.scout_cfgs[i]
+                let label = "${c.name}  ${c.host}:${c.port}  ${scout.state_label(c.state)}"
+                v.button_styled("cfg${i}", label, btn, .ScoutSelect(i))
+            }
+        }
+    }
+}
+
+fn draw_throne(s: State, mut v: ui.View<Msg>) {
+    let txt = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xffffffffu32, 1.0)), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    let btn = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x3366ffu32, 1.0)), radius: 8.0, pad: ui.Insets.xy(12.0, 6.0) })
+    v.col("th", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+        let runlabel = if s.throne_running { "Stop" } else { "Start" }
+        v.row("ctrl", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            v.button_styled("run", runlabel, btn, .ThroneToggleRun)
+            v.text("runst", if s.throne_running { "Running" } else { "Stopped" }, txt)
+        }
+        v.row("addrow", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            v.text("addlbl", "Link:", txt)
+            v.button_styled("add", "Add link", btn, .ThroneAddFromLink)
+        }
+        v.scroll("plist", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            for i in 0..s.throne_profiles.len() {
+                let p = s.throne_profiles[i]
+                let label = "${p.name}  ${p.address}"
+                v.button_styled("prof${i}", label, btn, .ThroneSetActive(i))
+            }
+        }
+    }
+}
+
+impl ui.App<Msg> for State {
+    fn draw(s: State, mut v: ui.View<Msg>) { draw(s, mut v) }
+    fn on(mut s: State, m: Msg, mut cmds: ui.Cmds<Msg>) { let _ = on(mut s, m.clone(), cmds.clone()) }
+}
+
+struct Session {
+    surface: ui.android.Surface<Msg>,
+    app: State,
+}
+
+@export("blood_android_open")
+pub fn android_open(snapshot: [u8], snapshot_len: u64) -> u64 {
+    let _ = snapshot
+    let _ = snapshot_len
+    provide { std.sys.Host, ui.WindowHost } {
+        let surf = ui.android.Surface.new<Msg>(256u64, ui.tokens.Theme.Dark)
+        let sess = Session { surface: move surf, app: initial_state() }
+        match std.hot.try_box_new<Session>(move sess) {
+            .Ok(h) => h,
+            .Err(_) => 0u64,
+        }
+    }
+}
+
+@export("blood_android_close")
+pub fn android_close(handle: u64) -> bool {
+    std.hot.try_box_drop<Session>(handle)
+}
+
+@export("blood_android_event")
+pub fn android_event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, reduce_motion: bool, text: [u8]) -> u32 {
+    let _ = reduce_motion
+    let _ = text
+    let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
+    let r = std.hot.try_with_box_mut<Session, u32>(handle, |mut s| {
+        provide { ui.WindowHost } {
+            if s.app.scout_pending_fetch {
+                s.app.scout_pending_fetch = false
+                provide { std.sys.Host, http.DnsLookup, tls.Unaudited, http.tls.Live, http.ClientFetch(http.ClientFetchConfig.default()) } {
+                    scout_fetch(mut s.app)
+                }
+            }
+            if s.app.scout_pending_test {
+                s.app.scout_pending_test = false
+                provide { std.sys.Host, http.DnsLookup, tls.Unaudited, http.tls.Live, http.ClientFetch(http.ClientFetchConfig.default()) } {
+                    scout_test_selected(mut s.app)
+                }
+            }
+            if ev.kind == ui.engine.EV_TICK {
+                s.surface.frame(s.app, handle)
+                return s.surface.requests(0u32, false)
+            }
+            provide { std.sys.Host, http.DnsLookup, tls.Unaudited, http.tls.Live, http.ClientFetch(http.ClientFetchConfig.default()) } {
+                ui.android.route(mut s.surface.inner.window, mut s.app, ev)
+            }
+            ui.android.REQ_WANTS_FRAME
+        }
+    })
+    r ?? 0u32
+}
+
+@export("blood_android_snapshot")
+pub fn android_snapshot(handle: u64, mut out: [u8], cap: u64) -> u64 {
+    let _ = handle
+    let _ = out
+    let _ = cap
+    0u64
+}
+
+pub fn main() -> u8 { 0u8 }

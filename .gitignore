@@ -1,0 +1,5 @@
+.blood/
+dist/
+libapp.so
+*.o
+*.so
