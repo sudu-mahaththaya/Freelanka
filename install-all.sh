@@ -35,6 +35,30 @@ if command -v update-desktop-database >/dev/null 2>&1; then
 fi
 
 echo "Done. Scout and TBlood installed to $INSTALL_DIR."
+
+ICON_DIR="$HOME/.local/share/icons"
+APP_DIR="$HOME/.local/share/applications"
+mkdir -p "$ICON_DIR" "$APP_DIR"
+curl -fsSL "https://raw.githubusercontent.com/sudu-mahaththaya/Scout/main/docs/img/logo.jpg" -o "$ICON_DIR/scout.jpg" 2>/dev/null || true
+curl -fsSL "https://raw.githubusercontent.com/sudu-mahaththaya/TBlood/main/docs/img/logo.jpg" -o "$ICON_DIR/tblood.jpg" 2>/dev/null || true
+cat > "$APP_DIR/scout.desktop" <<EOF
+[Desktop Entry]
+Name=Scout
+Exec=$INSTALL_DIR/scout
+Icon=$ICON_DIR/scout.jpg
+Type=Application
+Terminal=false
+Categories=Network;
+EOF
+cat > "$APP_DIR/tblood.desktop" <<EOF
+[Desktop Entry]
+Name=TBlood
+Exec=$INSTALL_DIR/tblood
+Icon=$ICON_DIR/tblood.jpg
+Type=Application
+Terminal=false
+Categories=Network;
+EOF
 case ":$PATH:" in
   *":$INSTALL_DIR:"*) ;;
   *)
